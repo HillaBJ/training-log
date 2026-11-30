@@ -201,8 +201,9 @@ const WEEK_NOTES = [
   "Week 3: keep building. Only move up if last week was clean.",
   "Week 4: keep building. Repeat a week if you missed targets.",
   "Week 5: last build week. Push, but no grinding reps.",
-  "Week 6: easy week. Fewer sets, lighter loads. Then start again from your week 4 numbers."
 ];
+const weekNote = wk => WEEK_NOTES[wk - 1] || `Week ${wk}: keep progressing. Beat last week with a little more weight or a rep, only if last week was clean. Repeat the week if you missed targets.`;
+const weeksCount = () => Math.max(6, Number(cust("weeks").n) || 6, ui.week);
 const LOAD = { side: "kg / side", kg: "kg", assist: "kg assist" };
 const EX = {
   w1: [
@@ -320,8 +321,12 @@ let ui = { tab: "w1", week: 1 };
 try { const s = JSON.parse(localStorage.getItem(UI_KEY) || "null"); if (s) ui = { ...ui, ...s }; } catch (e) {}
 const saveUi = () => { try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch (e) {} };
 
-const setsFor = (ex, wk) => { const s = baseSets(ex); return wk === 6 && s > 1 ? s - 1 : s; };
-const target = (ex, wk) => ex.isNew ? (cust(ex.id).target || "Set your own target") : ex.t[Math.min(wk, ex.t.length) - 1];
+const setsFor = (ex, wk) => baseSets(ex);
+const target = (ex, wk) => {
+  if (ex.isNew) return cust(ex.id).target || "Set your own target";
+  if (wk >= 6 && ex.t.length >= 6) { const prev = bestOf(wk - 1, ex); return prev ? "Beat " + prev : "Beat last week"; }
+  return ex.t[Math.min(wk, ex.t.length) - 1];
+};
 const logId = (wk, ex, n) => `w${wk}-${ex}-s${n}`;
 const status = (txt, err) => { const el = document.getElementById("save"); el.textContent = txt; el.classList.toggle("err", !!err); };
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -370,13 +375,18 @@ function renderTabs() {
   document.querySelectorAll("#tabs button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.tab === ui.tab)));
   const w = document.getElementById("weeks");
   w.querySelectorAll("button").forEach(b => b.remove());
-  for (let i = 1; i <= WEEKS; i++) {
+  const n = weeksCount();
+  for (let i = 1; i <= n; i++) {
     const b = document.createElement("button");
-    b.id = "week-" + i; b.textContent = i === 6 ? "6 easy" : String(i);
+    b.id = "week-" + i; b.textContent = String(i);
     b.setAttribute("aria-pressed", String(ui.week === i));
     b.onclick = () => { ui.week = i; saveUi(); render(); };
     w.appendChild(b);
   }
+  const add = document.createElement("button");
+  add.id = "week-add"; add.textContent = "+"; add.setAttribute("aria-label", "Add next week");
+  add.onclick = () => { ui.week = n + 1; saveUi(); persist("custom", "weeks", { n: n + 1 }); render(); };
+  w.appendChild(add);
 }
 
 function setRow(ex, wk, n) {
@@ -396,7 +406,7 @@ function setRow(ex, wk, n) {
 
 function renderWorkout(w) {
   const wk = ui.week, sid = `w${wk}-${w}`, ses = store.sessions[sid] || {};
-  let html = `<p class="weeknote">${WEEK_NOTES[wk - 1]} Faded numbers in the boxes are what you logged last week.</p>
+  let html = `<p class="weeknote">${weekNote(wk)} Faded numbers in the boxes are what you logged last week.</p>
     <div class="datebar"><label class="field"><span>Date of this workout</span><input type="date" id="date-${sid}" data-date="${sid}" value="${esc(ses.date || "")}"></label><button id="today-${sid}" data-today="${sid}">Today</button></div>`;
   const L = layoutOf(w);
   const allIds = L.blocks.flat(), allOpen = allIds.length && allIds.every(id => openEx.has(id));
@@ -470,13 +480,14 @@ function renderPlan() {
   const wk = ui.week;
   const fmt = d => { if (!d) return ""; const [y, m, dd] = d.split("-").map(Number); return new Date(y, m - 1, dd).toLocaleDateString(undefined, { day: "numeric", month: "short" }); };
   let rows = "";
-  for (const w of ["w1", "w2"]) rows += `<tr class="daterow"><td>${w === "w1" ? "Workout 1" : "Workout 2"} date</td>${Array.from({ length: WEEKS }, (_, i) => {
+  const WN = weeksCount();
+  for (const w of ["w1", "w2"]) rows += `<tr class="daterow"><td>${w === "w1" ? "Workout 1" : "Workout 2"} date</td>${Array.from({ length: WN }, (_, i) => {
     const d = (store.sessions[`w${i + 1}-${w}`] || {}).date;
     return `<td class="num ${i + 1 === wk ? "cur" : ""}">${d ? esc(fmt(d)) : '<span class="empty">—</span>'}</td>`;
   }).join("")}</tr>`;
   for (const w of ["w1", "w2"]) for (const ex of layoutOf(w).blocks.flat().map(exOf)) {
     if (ex.prehab) continue;
-    rows += `<tr><td>${w === "w1" ? "W1" : "W2"} · ${esc(nameOf(ex).split(" (")[0])}</td>${Array.from({ length: WEEKS }, (_, i) => {
+    rows += `<tr><td>${w === "w1" ? "W1" : "W2"} · ${esc(nameOf(ex).split(" (")[0])}</td>${Array.from({ length: WN }, (_, i) => {
       const got = bestOf(i + 1, ex);
       return `<td class="num ${i + 1 === wk ? "cur" : ""}">${got ? esc(got) : `<span class="empty">${esc(target(ex, i + 1))}</span>`}</td>`;
     }).join("")}</tr>`;
@@ -491,7 +502,7 @@ function renderPlan() {
   </section>
   <section><h2>Your progress</h2>
     <p class="notes">Logged sets replace the grey targets as you fill in each week. Load shows your heaviest set (lowest assist for chin-ups), then the reps of every set.</p>
-    <div class="tablewrap"><table><thead><tr><th>Exercise</th>${Array.from({ length: WEEKS }, (_, i) => `<th class="${i + 1 === wk ? "cur" : ""}">Wk ${i + 1}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="tablewrap"><table><thead><tr><th>Exercise</th>${Array.from({ length: WN },(_, i) => `<th class="${i + 1 === wk ? "cur" : ""}">Wk ${i + 1}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>
   </section>
   <section><h2>The rules</h2>
     <ul>
@@ -501,7 +512,7 @@ function renderPlan() {
       <li><b>Timed holds:</b> add 5 sec once all sets feel solid.</li>
       <li><b>One change at a time.</b> Added weight? Don't also add a set.</li>
       <li><b>Bad day:</b> repeat last week. Missed targets two sessions in a row: drop 10% and build back.</li>
-      <li><b>Week 6</b> is easy on purpose. Then restart from your week 4 numbers.</li>
+      <li><b>From week 6 on</b> there is no easy week. Each week tries to beat the one before. Tap + next to the week numbers to add a new week.</li>
     </ul>
   </section>
   <section><h2>Pull-up path</h2>
@@ -568,7 +579,7 @@ function newDoc(title, sub) {
 }
 function workoutPdf(w, wk) {
   const ses = store.sessions[`w${wk}-${w}`] || {}, L = layoutOf(w);
-  const doc = newDoc(`${w === "w1" ? "Workout 1" : "Workout 2"} - Week ${wk}${wk === 6 ? " (easy week)" : ""}`,
+  const doc = newDoc(`${w === "w1" ? "Workout 1" : "Workout 2"} - Week ${wk}`,
     fmtLong(ses.date));
   const body = [];
   L.blocks.forEach((ids, bi) => {
@@ -606,17 +617,17 @@ function workoutPdf(w, wk) {
   return { doc, filename: `${w === "w1" ? "Workout 1" : "Workout 2"} - Week ${wk}${ses.date ? " - " + ses.date : ""}.pdf` };
 }
 function progressPdf() {
-  const doc = newDoc("Weekly progress", `6-week plan  |  saved ${fmtLong(new Date().toISOString().slice(0, 10))}  |  logged results, targets in grey where not logged yet`);
-  const body = [];
-  for (const w of ["w1", "w2"]) body.push([`${w === "w1" ? "Workout 1" : "Workout 2"} date`, ...Array.from({ length: WEEKS }, (_, i) => fmtShort((store.sessions[`w${i + 1}-${w}`] || {}).date))]);
+  const doc = newDoc("Weekly progress", `Weekly plan  |  saved ${fmtLong(new Date().toISOString().slice(0, 10))}  |  logged results, targets in grey where not logged yet`);
+  const body = [], WN = weeksCount();
+  for (const w of ["w1", "w2"]) body.push([`${w === "w1" ? "Workout 1" : "Workout 2"} date`, ...Array.from({ length: WN },(_, i) => fmtShort((store.sessions[`w${i + 1}-${w}`] || {}).date))]);
   for (const w of ["w1", "w2"]) for (const ex of layoutOf(w).blocks.flat().map(exOf)) {
     if (ex.prehab) continue;
-    body.push([pdfText(`${w === "w1" ? "W1" : "W2"} - ${nameOf(ex).split(" (")[0]}`), ...Array.from({ length: WEEKS }, (_, i) => {
+    body.push([pdfText(`${w === "w1" ? "W1" : "W2"} - ${nameOf(ex).split(" (")[0]}`), ...Array.from({ length: WN },(_, i) => {
       const got = bestOf(i + 1, ex);
       return got ? { content: pdfText(got) } : { content: pdfText(target(ex, i + 1)), styles: { textColor: 160, fontStyle: "italic" } };
     })]);
   }
-  doc.autoTable({ startY: 84, head: [["Exercise", ...Array.from({ length: WEEKS }, (_, i) => i === 5 ? "Wk 6 (easy)" : `Wk ${i + 1}`)]], body,
+  doc.autoTable({ startY: 84, head: [["Exercise", ...Array.from({ length: WN }, (_, i) => `Wk ${i + 1}`)]], body,
     styles: { font: "helvetica", fontSize: 8.5, cellPadding: 4, valign: "top" },
     headStyles: { fillColor: BLUE, textColor: 255 },
     columnStyles: { 0: { cellWidth: 125, fontStyle: "bold" } },
