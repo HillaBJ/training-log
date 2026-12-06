@@ -167,6 +167,24 @@ th { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: v
 td.num { font-family: var(--font-data); font-variant-numeric: tabular-nums; white-space: nowrap; }
 td.cur, th.cur { background: var(--accent-soft); }
 .empty { color: var(--muted); }
+.plan h3 { font-family: var(--font-display); font-size: 17px; text-transform: uppercase; letter-spacing: .05em; margin: 0; }
+.plan h3.wsub { color: var(--accent); margin-top: 8px; }
+.wkcard { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 6px; }
+.wkcard.cur, .pweek.cur { background: var(--accent-soft); }
+.wkline { font-size: 13px; }
+.wkline b { display: block; }
+.wkline .hi { color: var(--warn); font-weight: 600; }
+.wknote { margin: 2px 0 0; color: var(--muted); white-space: pre-wrap; max-width: none; }
+.pex { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.plan h4 { margin: 0; padding: 10px 12px; font-size: 15px; font-weight: 600; background: var(--bg); }
+.pweek { display: grid; grid-template-columns: 62px 1fr; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); }
+.pwk { font-family: var(--font-data); font-size: 13px; font-weight: 500; }
+.pwk small { display: block; font-size: 11px; color: var(--muted); font-weight: 400; }
+.pbody { display: grid; gap: 2px; font-size: 13px; min-width: 0; align-content: start; }
+.pset { display: flex; gap: 8px; align-items: baseline; font-family: var(--font-data); font-variant-numeric: tabular-nums; }
+.pset i { font-style: normal; color: var(--muted); width: 12px; flex: none; }
+.pset .ok { color: var(--done); }
+.pvar { font-size: 12px; color: var(--accent); font-weight: 600; }
 @media (max-width: 420px) {
   .setrow { grid-template-columns: 40px 1fr 1fr 36px; gap: 6px; }
   .setrow.nokg { grid-template-columns: 40px 1fr 36px; }
@@ -476,33 +494,68 @@ function bestOf(wk, ex) {
   return (kgs.length ? (ex.load === "assist" ? Math.min(...kgs) : Math.max(...kgs)) + "kg · " : "") + amts.join("/") + unit;
 }
 
-function renderPlan() {
-  const wk = ui.week;
-  const fmt = d => { if (!d) return ""; const [y, m, dd] = d.split("-").map(Number); return new Date(y, m - 1, dd).toLocaleDateString(undefined, { day: "numeric", month: "short" }); };
-  let rows = "";
-  const WN = weeksCount();
-  for (const w of ["w1", "w2"]) rows += `<tr class="daterow"><td>${w === "w1" ? "Workout 1" : "Workout 2"} date</td>${Array.from({ length: WN }, (_, i) => {
-    const d = (store.sessions[`w${i + 1}-${w}`] || {}).date;
-    return `<td class="num ${i + 1 === wk ? "cur" : ""}">${d ? esc(fmt(d)) : '<span class="empty">—</span>'}</td>`;
-  }).join("")}</tr>`;
-  for (const w of ["w1", "w2"]) for (const ex of layoutOf(w).blocks.flat().map(exOf)) {
-    if (ex.prehab) continue;
-    rows += `<tr><td>${w === "w1" ? "W1" : "W2"} · ${esc(nameOf(ex).split(" (")[0])}</td>${Array.from({ length: WN }, (_, i) => {
-      const got = bestOf(i + 1, ex);
-      return `<td class="num ${i + 1 === wk ? "cur" : ""}">${got ? esc(got) : `<span class="empty">${esc(target(ex, i + 1))}</span>`}</td>`;
-    }).join("")}</tr>`;
+// One logged set as text, e.g. "12.5kg × 4", "6 reps", "20s", "3 @ 4". Empty string if nothing was logged.
+function setText(ex, r) {
+  const kg = r.kg ? r.kg + "kg" + (ex.load === "assist" ? " assist" : "") : "";
+  const a = r.amt ? String(r.amt) : "";
+  const amt = !a ? "" : ex.reps2 ? a : ex.amt === "sec" ? a + "s" : kg ? a : a + " reps";
+  return kg && amt ? `${kg} × ${amt}` : kg || amt;
+}
+// Every set of an exercise in a week: [{n, text, done}] (text is "" for a set with nothing logged)
+function weekSets(wk, ex) {
+  const out = [], top = Math.max(setsFor(ex, wk), 0);
+  let last = 0;
+  for (let n = 1; n <= Math.max(top, ex.sets); n++) { const r = store.log[logId(wk, ex.id, n)]; if (r && (r.kg || r.amt || r.done)) last = n; }
+  for (let n = 1; n <= Math.max(top, last); n++) { const r = store.log[logId(wk, ex.id, n)] || {}; out.push({ n, text: setText(ex, r), done: !!r.done }); }
+  return out;
+}
+const fmtDay = d => { if (!d) return ""; const [y, m, dd] = d.split("-").map(Number); return new Date(y, m - 1, dd).toLocaleDateString(undefined, { day: "numeric", month: "short" }); };
+const WNAME = { w1: "Workout 1", w2: "Workout 2" };
+
+function renderProgress() {
+  const wk = ui.week, WN = weeksCount();
+  // 1) Week by week: date, knee pain and notes of each workout
+  let weeks = "";
+  for (let i = 1; i <= WN; i++) {
+    let inner = "";
+    for (const w of ["w1", "w2"]) {
+      const s = store.sessions[`w${i}-${w}`] || {};
+      const any = s.date || s.pain != null || s.note;
+      inner += `<div class="wkline"><b>${WNAME[w]}</b> ${any ? `<span>${s.date ? esc(fmtLong(s.date)) : "no date"}</span> · <span class="${s.pain > 3 ? "hi" : ""}">knee ${s.pain != null ? s.pain + "/10" : "not rated"}</span>${s.note ? `<p class="wknote">${esc(s.note)}</p>` : ""}` : `<span class="empty">not logged yet</span>`}</div>`;
+    }
+    weeks += `<div class="wkcard ${i === wk ? "cur" : ""}"><h3>Week ${i}</h3>${inner}</div>`;
   }
+  // 2) Exercise by exercise: every set of every week
+  let exs = "";
+  for (const w of ["w1", "w2"]) {
+    exs += `<h3 class="wsub">${WNAME[w]}</h3>`;
+    layoutOf(w).blocks.forEach((ids, bi) => ids.map(exOf).forEach((ex, ii) => {
+      let rowsHtml = "";
+      for (let i = 1; i <= WN; i++) {
+        const sets = weekSets(i, ex), d = (store.sessions[`w${i}-${w}`] || {}).date;
+        const any = sets.some(s => s.text || s.done);
+        const vr = ex.variant && any ? ex.variant[(store.log[`w${i}-${ex.id}-variant`] || {}).v ?? (i <= 2 ? 0 : 1)] : "";
+        rowsHtml += `<div class="pweek ${i === wk ? "cur" : ""}"><div class="pwk">Wk ${i}${d ? `<small>${esc(fmtDay(d))}</small>` : ""}</div>
+          <div class="pbody">${any ? (vr ? `<div class="pvar">${esc(vr)}</div>` : "") + sets.map(s => `<div class="pset"><i>${s.n}</i><span class="${s.text ? "" : "empty"}">${s.text ? esc(s.text) : "—"}</span>${s.done ? '<b class="ok" aria-label="done">✓</b>' : ""}</div>`).join("") : `<span class="empty">Target: ${esc(target(ex, i))}</span>`}</div></div>`;
+      }
+      exs += `<article class="pex"><h4><span class="code">${codeOf(bi, ii, ids.length > 1)}</span>${esc(nameOf(ex))}${ex.prehab ? ' <span class="tag">Prehab</span>' : ""}</h4>${rowsHtml}</article>`;
+    }));
+  }
+  return `<section><h2>Week by week</h2>
+    <p class="notes">The date, knee pain and notes of every workout.</p>${weeks}</section>
+  <section><h2>Every exercise, every set</h2>
+    <p class="notes">Each set you logged, with ✓ for sets you ticked as done. Weeks with nothing logged show the target in grey. Chin-ups show the assist weight.</p>${exs}</section>`;
+}
+
+function renderPlan() {
   return `<div class="plan" style="display:grid;gap:16px">
   <button class="pdfbtn" id="pdf-progress" data-pdf="progress">Save weekly progress as PDF</button>
+  ${renderProgress()}
   <section><h2>Backup</h2>
     <p class="notes">Your log is stored only on this phone. Export a backup file now and then, and keep it somewhere safe (Drive, email to yourself). Import restores everything from a backup file and replaces what is in the app now.</p>
     <div class="structbar"><button class="plain" id="backup-export" data-backup="export">Export backup</button><button class="plain" id="backup-import" data-backup="import">Import backup</button></div>
     <input type="file" id="import-file" accept=".json,application/json" hidden>
     <p class="notes" id="persist-note">${persisted ? "Storage is protected: the browser won't clear it automatically." : "Storage is not locked in by the browser yet. Installing the app to your home screen helps, and so do regular backups."}</p>
-  </section>
-  <section><h2>Your progress</h2>
-    <p class="notes">Logged sets replace the grey targets as you fill in each week. Load shows your heaviest set (lowest assist for chin-ups), then the reps of every set.</p>
-    <div class="tablewrap"><table><thead><tr><th>Exercise</th>${Array.from({ length: WN },(_, i) => `<th class="${i + 1 === wk ? "cur" : ""}">Wk ${i + 1}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>
   </section>
   <section><h2>The rules</h2>
     <ul>
@@ -620,19 +673,33 @@ function progressPdf() {
   const doc = newDoc("Weekly progress", `Weekly plan  |  saved ${fmtLong(new Date().toISOString().slice(0, 10))}  |  logged results, targets in grey where not logged yet`);
   const body = [], WN = weeksCount();
   for (const w of ["w1", "w2"]) body.push([`${w === "w1" ? "Workout 1" : "Workout 2"} date`, ...Array.from({ length: WN },(_, i) => fmtShort((store.sessions[`w${i + 1}-${w}`] || {}).date))]);
+  for (const w of ["w1", "w2"]) body.push([`${w === "w1" ? "Workout 1" : "Workout 2"} knee pain`, ...Array.from({ length: WN },(_, i) => { const p = (store.sessions[`w${i + 1}-${w}`] || {}).pain; return p == null ? "-" : `${p}/10`; })]);
   for (const w of ["w1", "w2"]) for (const ex of layoutOf(w).blocks.flat().map(exOf)) {
-    if (ex.prehab) continue;
     body.push([pdfText(`${w === "w1" ? "W1" : "W2"} - ${nameOf(ex).split(" (")[0]}`), ...Array.from({ length: WN },(_, i) => {
-      const got = bestOf(i + 1, ex);
-      return got ? { content: pdfText(got) } : { content: pdfText(target(ex, i + 1)), styles: { textColor: 160, fontStyle: "italic" } };
+      const sets = weekSets(i + 1, ex), any = sets.some(s => s.text || s.done);
+      return any ? { content: pdfText(sets.map(s => `${s.n}: ${s.text || "-"}${s.done ? " (done)" : ""}`).join("\n")) } : { content: pdfText(target(ex, i + 1)), styles: { textColor: 160, fontStyle: "italic" } };
     })]);
   }
   doc.autoTable({ startY: 84, head: [["Exercise", ...Array.from({ length: WN }, (_, i) => `Wk ${i + 1}`)]], body,
     styles: { font: "helvetica", fontSize: 8.5, cellPadding: 4, valign: "top" },
     headStyles: { fillColor: BLUE, textColor: 255 },
     columnStyles: { 0: { cellWidth: 125, fontStyle: "bold" } },
-    didParseCell: d => { if (d.section === "body" && d.row.index < 2) d.cell.styles.fillColor = [232, 238, 247]; },
+    didParseCell: d => { if (d.section === "body" && d.row.index < 4) d.cell.styles.fillColor = [232, 238, 247]; },
     margin: { left: 40, right: 40 } });
+  // Session notes, listed under the table
+  let y = doc.lastAutoTable.finalY + 22;
+  const notes = [];
+  for (let i = 1; i <= WN; i++) for (const w of ["w1", "w2"]) { const s = store.sessions[`w${i}-${w}`]; if (s && s.note) notes.push(`Week ${i}, ${w === "w1" ? "Workout 1" : "Workout 2"}: ${s.note}`); }
+  if (notes.length) {
+    if (y > 760) { doc.addPage(); y = 50; }
+    doc.setFont("helvetica", "bold"); doc.setFontSize(11); doc.text("Notes", 40, y); y += 16;
+    doc.setFont("helvetica", "normal"); doc.setFontSize(9.5);
+    for (const n of notes) {
+      const lines = doc.splitTextToSize(pdfText(n), 515);
+      if (y + lines.length * 12 > 800) { doc.addPage(); y = 50; }
+      doc.text(lines, 40, y); y += lines.length * 12 + 6;
+    }
+  }
   return { doc, filename: `Weekly progress - ${new Date().toISOString().slice(0, 10)}.pdf` };
 }
 async function savePdf(kind) {
