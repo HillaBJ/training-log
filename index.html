@@ -686,6 +686,23 @@ function progressPdf() {
     columnStyles: { 0: { cellWidth: 125, fontStyle: "bold" } },
     didParseCell: d => { if (d.section === "body" && d.row.index < 4) d.cell.styles.fillColor = [232, 238, 247]; },
     margin: { left: 40, right: 40 } });
+  // Warm-up: all exercises in order, with any edits you made
+  let wn = 0; const wbody = [];
+  for (const b of WARMUP) {
+    wbody.push([{ content: pdfText(b.block), colSpan: 3, styles: { fillColor: [232, 238, 247], fontStyle: "bold", textColor: BLUE } }]);
+    for (const w of b.items) {
+      const c = store.custom[w.id] || {};
+      wbody.push([++wn, pdfText(c.name || w.name), pdfText(c.dose != null && c.dose !== "" ? c.dose : w.dose)]);
+    }
+  }
+  let wy = doc.lastAutoTable.finalY + 26;
+  if (wy > 680) { doc.addPage(); wy = 50; }
+  doc.setFont("helvetica", "bold"); doc.setFontSize(13); doc.text("Warm-up (do first, in this order)", 40, wy);
+  doc.autoTable({ startY: wy + 8, head: [["#", "Exercise", "Reps / sets"]], body: wbody,
+    styles: { font: "helvetica", fontSize: 9, cellPadding: 4, valign: "top" },
+    headStyles: { fillColor: BLUE, textColor: 255 },
+    columnStyles: { 0: { cellWidth: 26 }, 2: { cellWidth: 130 } },
+    margin: { left: 40, right: 40 } });
   // Session notes, listed under the table
   let y = doc.lastAutoTable.finalY + 22;
   const notes = [];
