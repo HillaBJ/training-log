@@ -620,8 +620,8 @@ function render() {
 
 // ---------- PDF export ----------
 const pdfText = s => String(s ?? "").replace(/→/g, "->").replace(/[✓✔]/g, "").replace(/[^\x00-\xFF–—‘’“”•…]/g, "");
-const fmtLong = d => { if (!d) return "no date"; const [y, m, dd] = d.split("-").map(Number); return new Date(y, m - 1, dd).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" }); };
-const fmtShort = d => { if (!d) return "-"; const [y, m, dd] = d.split("-").map(Number); return new Date(y, m - 1, dd).toLocaleDateString(undefined, { day: "numeric", month: "short" }); };
+const fmtLong = (d, locale) => { if (!d) return "no date"; const [y, m, dd] = d.split("-").map(Number); return new Date(y, m - 1, dd).toLocaleDateString(locale, { weekday: "short", day: "numeric", month: "short", year: "numeric" }); };
+const fmtShort = d => { if (!d) return "-"; const [y, m, dd] = d.split("-").map(Number); return new Date(y, m - 1, dd).toLocaleDateString("en-GB", { day: "numeric", month: "short" }); };
 const BLUE = [31, 95, 174];
 function newDoc(title, sub) {
   const doc = new window.jspdf.jsPDF({ unit: "pt", format: "a4" });
@@ -630,11 +630,47 @@ function newDoc(title, sub) {
   doc.text(pdfText(sub), 40, 68); doc.setTextColor(0);
   return doc;
 }
+// The built-in PDF fonts have no Hebrew, so free text you typed is drawn by the browser
+// onto a canvas (which handles right-to-left and mixed text) and added to the PDF as a picture.
+const NOTE_FONT = "10px Arial, sans-serif", NOTE_LINE = 14;
+function wrapNote(text, width) {
+  const ctx = document.createElement("canvas").getContext("2d");
+  ctx.font = NOTE_FONT;
+  const out = [];
+  for (const para of String(text).trim().split(/\r?\n/)) {
+    const first = para.match(/[A-Za-z\u0590-\u05FF]/), rtl = !!first && /[\u0590-\u05FF]/.test(first[0]);
+    let line = "";
+    for (const word of para.split(/\s+/).filter(Boolean)) {
+      const next = line ? line + " " + word : word;
+      if (ctx.measureText(next).width <= width) { line = next; continue; }
+      if (line) out.push({ text: line, rtl });
+      line = "";
+      for (const ch of word) { // a single word wider than the page is cut
+        if (line && ctx.measureText(line + ch).width > width) { out.push({ text: line, rtl }); line = ""; }
+        line += ch;
+      }
+    }
+    out.push({ text: line, rtl });
+  }
+  return out;
+}
+function drawNote(doc, lines, x, y, width) {
+  const k = 3, h = lines.length * NOTE_LINE, c = document.createElement("canvas");
+  c.width = Math.round(width * k); c.height = h * k;
+  const ctx = c.getContext("2d");
+  ctx.scale(k, k); ctx.font = NOTE_FONT; ctx.fillStyle = "#333"; ctx.textBaseline = "middle";
+  lines.forEach((l, i) => {
+    ctx.direction = l.rtl ? "rtl" : "ltr"; ctx.textAlign = l.rtl ? "right" : "left";
+    ctx.fillText(l.text, l.rtl ? width : 0, i * NOTE_LINE + NOTE_LINE / 2);
+  });
+  doc.addImage(c.toDataURL("image/png"), "PNG", x, y, width, h, undefined, "FAST");
+}
 function workoutPdf(w, wk) {
   const ses = store.sessions[`w${wk}-${w}`] || {}, L = layoutOf(w);
   const doc = newDoc(`${w === "w1" ? "Workout 1" : "Workout 2"} - Week ${wk}`,
-    fmtLong(ses.date));
-  const body = [];
+    fmtLong(ses.date, "en-GB"));
+  const body = [], fills = [];
+  let exCount = 0;
   L.blocks.forEach((ids, bi) => {
     const multi = ids.length > 1;
     body.push([{ content: multi ? `Superset ${bi + 1}` : `Block ${bi + 1}`, colSpan: 4, styles: { fillColor: [232, 238, 247], fontStyle: "bold", textColor: BLUE } }]);
@@ -647,13 +683,24 @@ function workoutPdf(w, wk) {
         const amt = r.amt ? r.amt + (ex.amt === "sec" && !ex.reps2 ? "s" : "") : "-";
         return `${i + 1}: ${r.kg ? r.kg + "kg x " : ""}${amt}${r.done ? " (done)" : ""}`;
       }).join("\n");
+      const fill = exCount++ % 2 ? [245, 245, 245] : [255, 255, 255];
+      fills[body.length] = fill;
       body.push([codeOf(bi, ii, multi), pdfText(name), pdfText(target(ex, wk)), pdfText(sets)]);
+      // Only descriptions you wrote or changed, not the built-in ones
+      if (cust(ex.id).notes) {
+        const lines = wrapNote(notesOf(ex), 474);
+        fills[body.length] = fill;
+        body.push([{ content: "", colSpan: 4, noteLines: lines, styles: { minCellHeight: lines.length * NOTE_LINE + 8 } }]);
+      }
     });
   });
   doc.autoTable({ startY: 84, head: [["", "Exercise", "Target", "Logged sets"]], body,
     styles: { font: "helvetica", fontSize: 9.5, cellPadding: 5, valign: "top" },
     headStyles: { fillColor: BLUE, textColor: 255 },
     columnStyles: { 0: { cellWidth: 26, textColor: BLUE, fontStyle: "bold" }, 1: { cellWidth: 190 }, 2: { cellWidth: 110 } },
+    rowPageBreak: "avoid",
+    didParseCell: d => { if (d.section === "body" && fills[d.row.index]) d.cell.styles.fillColor = fills[d.row.index]; },
+    didDrawCell: d => { const lines = d.cell.raw && d.cell.raw.noteLines; if (lines) drawNote(doc, lines, d.cell.x + 31, d.cell.y + 4, 474); },
     margin: { left: 40, right: 40 } });
   let y = doc.lastAutoTable.finalY + 24;
   if (y > 780) { doc.addPage(); y = 50; }
@@ -661,16 +708,19 @@ function workoutPdf(w, wk) {
   doc.setFont("helvetica", "normal"); doc.text(ses.pain == null ? "not rated yet" : `${ses.pain}/10`, 200, y);
   if (ses.note) {
     y += 24;
-    const lines = doc.splitTextToSize(pdfText(ses.note), 515);
-    if (y + 16 + lines.length * 12 > 800) { doc.addPage(); y = 50; }
+    const lines = wrapNote(ses.note, 515);
+    if (y + 8 + Math.min(lines.length, 3) * NOTE_LINE > 800) { doc.addPage(); y = 50; }
     doc.setFont("helvetica", "bold"); doc.text("Notes", 40, y);
-    doc.setFont("helvetica", "normal"); doc.setFontSize(10);
-    doc.text(lines, 40, y + 16);
+    y += 8;
+    for (const line of lines) {
+      if (y + NOTE_LINE > 800) { doc.addPage(); y = 50; }
+      drawNote(doc, [line], 40, y, 515); y += NOTE_LINE;
+    }
   }
   return { doc, filename: `${w === "w1" ? "Workout 1" : "Workout 2"} - Week ${wk}${ses.date ? " - " + ses.date : ""}.pdf` };
 }
 function progressPdf() {
-  const doc = newDoc("Weekly progress", `Weekly plan  |  saved ${fmtLong(new Date().toISOString().slice(0, 10))}  |  logged results, targets in grey where not logged yet`);
+  const doc = newDoc("Weekly progress", `Weekly plan  |  saved ${fmtLong(new Date().toISOString().slice(0, 10), "en-GB")}  |  logged results, targets in grey where not logged yet`);
   const body = [], WN = weeksCount();
   for (const w of ["w1", "w2"]) body.push([`${w === "w1" ? "Workout 1" : "Workout 2"} date`, ...Array.from({ length: WN },(_, i) => fmtShort((store.sessions[`w${i + 1}-${w}`] || {}).date))]);
   for (const w of ["w1", "w2"]) body.push([`${w === "w1" ? "Workout 1" : "Workout 2"} knee pain`, ...Array.from({ length: WN },(_, i) => { const p = (store.sessions[`w${i + 1}-${w}`] || {}).pain; return p == null ? "-" : `${p}/10`; })]);
